@@ -1,0 +1,19 @@
+target-version = "py312"
+line-length = 120
+# The phone apps and their build scripts are kept as their own tools. (node_modules and .venv are skipped by default.)
+extend-exclude = ["mobile"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[lint.flake8-bugbear]
+# FastAPI declares dependencies and headers as argument defaults; calling these there is how it is meant to be used.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Header"]
+
+[lint.per-file-ignores]
+# E402: load_dotenv() must run before these import anything that reads settings.
+"backend/main.py" = ["E402"]
+"domains/med_adherence/bot.py" = ["E402"]
+# UP042: StrEnum is not a drop-in for (str, Enum): str() and f-strings would give the value instead of the member name.
+"backend/models.py" = ["UP042"]
+"backend/push_fcm.py" = ["UP042"]

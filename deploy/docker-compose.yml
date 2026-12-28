@@ -1,0 +1,35 @@
+# Vaidya Sahayak on the cloud server (see docs/deployment.md). Lives in /opt/vaidya-sahayak on the server, next to
+# its .env (from deploy/server.env.example). The deploy job copies this file
+# there and runs `docker compose pull && docker compose up -d` with IMAGE_TAG set to the commit.
+#
+# The internet reaches the API only through Caddy, a separate compose project shared by every project on
+# the server (deploy/edge/). Caddy finds the API as `vaidya-sahayak-api:8000` on the `edge` network. Port 8000
+# is also published on the server's own localhost, for the deploy's health check and for `curl` when
+# you're logged in; another project on this server needs a different localhost port.
+
+name: vaidya-sahayak
+
+services:
+  api:
+    image: ghcr.io/vigsk/vaidya-sahayak-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Only when FIREBASE_KEY is set in .env; without it phones aren't rung and nothing else changes.
+      FIREBASE_CREDENTIALS: ${FIREBASE_KEY:+/run/secrets/firebase.json}
+    volumes:
+      - ${FIREBASE_KEY:-/dev/null}:/run/secrets/firebase.json:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      edge:
+        aliases: [vaidya-sahayak-api]
+    # Ending live calls and writing their logs takes a moment on shutdown.
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+networks:
+  edge:
+    external: true  # created once by bootstrap-server.sh

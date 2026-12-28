@@ -1,0 +1,356 @@
+# Deployment
+
+How Vaidya Sahayak is hosted, and how to set it up from scratch. The hostnames and the contact email below are
+stand-ins: see [Values to fill in](#values-to-fill-in). To put up only the demo, on free plans, follow the
+shorter [demo guide](deploy-demo.md).
+
+## Values to fill in
+
+Change each of these before the matching part goes live. The demo needs the website and API addresses, the email, the
+GitHub repository and the server's settings; the tunnel and the phone apps can wait.
+
+| Stand-in | Where it is set | What it needs |
+|---|---|---|
+| `vaidya-sahayak.example.com` (website) | `web/src/app/layout.tsx` (`metadataBase`), the links in `README.md`, `.github/ISSUE_TEMPLATE/config.yml`, the sign-in messages in Android `ui/Strings.kt` and iPhone `SignInView.swift`, and the address drawn in `web/src/app/opengraph-image.png` | A domain you own, or the free `*.vercel.app` address Vercel gives the project |
+| `api.vaidya-sahayak.example.com` (API) | Vercel variables `BACKEND_URL` and `NEXT_PUBLIC_WS_ORIGIN` (step 9), `deploy/edge/conf/sites/vaidya-sahayak.caddy`, `mobile/android/gradle.properties` (and the fallback in `app/build.gradle.kts`), iPhone `Store.swift` (`defaultServer`), `docs/mobile-api.md` | A hostname with an A record pointing at your server (step 7) |
+| `test-vaidya-sahayak.example.com` and the tunnel `vaidya-sahayak-test` | `scripts/dev.mjs`, `web/next.config.ts` (`allowedDevOrigins`) | Only for testing on a real phone: your own Cloudflare tunnel and hostname |
+| `contact@example.com` | `web/src/components/landing/contact.ts` | An inbox you read: the website shows it |
+| GitHub `vigsK/vaidya_sahayak` and image `ghcr.io/vigsk/vaidya-sahayak-api` | `README.md`, `.github/ISSUE_TEMPLATE/config.yml`, `Dockerfile`, `.github/workflows/backend.yml`, `deploy/docker-compose.yml`, `deploy/remote-deploy.sh` | Create the repository under that name (or change these), and turn on private vulnerability reporting in its security settings |
+| Server settings and keys | `.env` on the server, from `deploy/server.env.example` (step 5) | MongoDB Atlas connection string, Sarvam and LiveKit keys (Gemini if used) |
+| Deploy secrets and switch | GitHub repository settings (step 6) | The server's address, a deploy key and its host key |
+| Firebase project | `secrets/firebase.json` on the server, `mobile/android/app/google-services.json` | Only for the Android app: register it as `in.vaidyasahayak.patient`, and set `FIREBASE_KEY` in the server's `.env` |
+
+`.github/workflows` runs only when this folder is the root of its own repository: inside a larger repository GitHub
+ignores it, so there are no tests or deploys on push.
+
+How the pieces fit:
+
+```mermaid
+flowchart LR
+  subgraph oracle["Oracle Cloud ARM server: Docker"]
+    caddy["Caddy, /opt/edge<br/>HTTPS, ports 80 + 443"] --> app["api, /opt/vaidya-sahayak<br/>this repo's image"]
+    caddy -.-> other["other projects<br/>/opt/..."]
+  end
+  browser["Browsers"] --> web["vaidya-sahayak.example.com<br/>Vercel, web/<br/>homepage + all screens"]
+  web -- "/api/* forwarded" --> caddy
+  browser -. "WebSockets, direct" .-> caddy
+  phones["Phone apps<br/>Android, iPhone"] --> caddy
+  app --> atlas[("MongoDB Atlas<br/>Mumbai")]
+  app --> ext["LiveKit Cloud, Sarvam,<br/>Gemini, Firebase"]
+```
+
+- **Backend:** one Docker container. One instance on purpose: live calls and the dose/reminder timers are kept in
+  memory. Never run a second server against the same database: both would send the reminders.
+- **Caddy is the server's one front door**, shared by every project on it ([`deploy/edge/`](../deploy/edge)). It gets and renews the HTTPS
+  certificates itself, and reaches each project by name over a Docker network called `edge`. It is a separate compose
+  project, started by hand, so deploying one project never restarts or breaks another.
+- **Open ports:** 22 (SSH), 80 and 443 TCP, and 443 UDP (HTTP/3). Call audio goes through LiveKit Cloud, not this server.
+- **The server is ARM**, so the image is built for ARM (`linux/arm64`) and doesn't run on an x86 server.
+- **CI/CD:** `.github/workflows/backend.yml`. Pull request: tests. Push to `main` (backend files): tests →
+  image on `ghcr.io/vigsk/vaidya-sahayak-api` → deploy over SSH → wait for `/health/ready` → roll back to
+  the previous image if it doesn't come up. Building and deploying are skipped until the variable `DEPLOY_ENABLED` is `true`.
+- **Web:** Vercel builds `web/` itself on every push that changes it (`web/vercel.json`).
+
+Two hostnames:
+
+| Host | What | Who uses it |
+|---|---|---|
+| `vaidya-sahayak.example.com` | The website on Vercel: homepage, log in, and every screen (patient, caregiver, doctor, operator) | Browsers |
+| `api.vaidya-sahayak.example.com` | The API only (FastAPI), through Caddy | The website, and the phone apps |
+
+The phone apps only ever talk to the API host, never to the website.
+
+Commands marked *PC* run in the repo folder, in PowerShell or Git Bash, except step 6, which is written for **PowerShell**.
+Set these once per window. PowerShell:
+
+```powershell
+$KEY = "C:\path\to\your-oracle-key"; $SERVER = "ubuntu@<server ip>"
+```
+
+Git Bash:
+
+```bash
+KEY=/c/path/to/your-oracle-key; SERVER=ubuntu@<server ip>
+```
+
+Type `"${SERVER}:"` exactly, with the braces and the colon. Without the colon, `scp` makes a local file called
+`ubuntu@<server ip>` instead of copying to the server.
+
+---
+
+## 1. MongoDB Atlas
+
+1. <https://cloud.mongodb.com> → create a project `Vaidya Sahayak` → **Create cluster** → **M0 (free)**,
+   provider **AWS**, region **Mumbai (ap-south-1)**.
+2. **Database Access** → add user `vaidya_sahayak`, a generated password, role *Read and write to any database*.
+3. **Network Access** → the server's IP goes here (step 4). Don't use `0.0.0.0/0`.
+4. **Connect → Drivers** → copy the `mongodb+srv://...` string. It goes in the server's `.env` as `MONGODB_URI`.
+
+Copying an existing local database over is optional. It needs
+the [MongoDB Database Tools](https://www.mongodb.com/try/download/database-tools):
+
+```bash
+mongodump --db vaidya_sahayak --out dump
+```
+```bash
+mongorestore --uri "<the mongodb+srv string>" --nsInclude "vaidya_sahayak.*" dump
+```
+
+## 2. The server (Oracle Cloud)
+
+An **Ubuntu** instance on the ARM shape (`VM.Standard.A1.Flex`), in an Indian region if possible: the database is in
+Mumbai, and distance adds delay to every turn of a call. Two things to know about Oracle's
+[free tier](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm):
+
+- It covers **2 OCPUs and 12 GB** of ARM in total. A bigger instance on a free account may be shut down.
+- Oracle may take back a free instance that stays under 20% CPU, network *and* memory for 7 days. Vaidya Sahayak alone is that
+  idle. Upgrading to Pay As You Go (with a budget alert) is the usual way around it, though Oracle doesn't promise it.
+
+In the instance's network security list, allow TCP 22, 80 and 443 and UDP 443 from anywhere.
+
+*PC:* copy the setup script over and log in.
+
+```bash
+scp -i "$KEY" deploy/bootstrap-server.sh "${SERVER}:"
+```
+```bash
+ssh -i "$KEY" "$SERVER"
+```
+
+*Server:* look around (expect `aarch64`), then run it. It installs Docker, adds swap and security updates, and creates
+`/opt/edge`, `/opt/vaidya-sahayak` and the `edge` network.
+
+```bash
+uname -m; nproc; free -h; df -h /
+```
+```bash
+sudo bash bootstrap-server.sh
+```
+
+Log out (`exit`) and back in, so that your user may use Docker, then check:
+
+```bash
+docker run --rm hello-world
+```
+
+## 3. Test the firewall
+
+*Server:* start a throwaway Caddy, then open `http://<server ip>` in a browser. You should see its welcome page.
+
+```bash
+docker run --rm -d --name porttest -p 80:80 caddy:2
+```
+```bash
+docker stop porttest
+```
+
+There are two firewalls: Oracle's security list (above) and `iptables` on the server, where Oracle's Ubuntu image blocks
+everything but SSH. Docker adds its own rules for the ports it publishes, so the second one normally isn't in the way.
+Never flush `iptables` (`iptables -F`): it can lock you out.
+
+## 4. Let the server into Atlas
+
+Atlas → **Network Access** → add the server's IP, and delete the IP of any old server: cloud providers hand old addresses
+to other people.
+
+## 5. Secrets on the server
+
+*PC:* copy `deploy/server.env.example` to `server.env` **outside the repo** (it may be public), fill it in (the Atlas
+string from step 1, the other keys from your local `.env`), and send it. The Firebase key is only for the Android app:
+with it, also set `FIREBASE_KEY=./secrets/firebase.json` in `server.env`; without it, leave out the second command and the
+part of the third after `&&`.
+
+```bash
+scp -i "$KEY" C:/path/to/server.env "${SERVER}:/opt/vaidya-sahayak/.env"
+```
+```bash
+scp -i "$KEY" "C:/path/to/<firebase key>.json" "${SERVER}:/opt/vaidya-sahayak/secrets/firebase.json"
+```
+```bash
+ssh -i "$KEY" "$SERVER" "chmod 600 /opt/vaidya-sahayak/.env && chmod 644 /opt/vaidya-sahayak/secrets/firebase.json"
+```
+
+The Firebase key is 644, not 600, because the app runs as its own user inside the container and couldn't read it
+otherwise (phones would then silently not ring). It stays private on the server: only `ubuntu` can enter `secrets/`.
+
+Delete the local `server.env` afterwards.
+
+## 6. GitHub: deploy key, settings, first deploy
+
+GitHub gets its own SSH key, so yours never leaves your PC. *PC, in PowerShell:*
+
+```powershell
+$DKEY = "$HOME\.ssh\vaidya-sahayak-deploy"; ssh-keygen -t ed25519 -f $DKEY -N "" -C "github-actions deploy"
+```
+```powershell
+$pub = Get-Content "$DKEY.pub"; ssh -i $KEY $SERVER "echo '$pub' >> ~/.ssh/authorized_keys"
+```
+
+This should print `works`:
+
+```powershell
+ssh -i $DKEY -o IdentitiesOnly=yes $SERVER "echo works"
+```
+
+Store these as **secrets**, not variables (Settings → Secrets and variables → Actions): in a public repo the
+workflow logs are public too, and GitHub hides only secrets in them.
+
+```powershell
+Get-Content -Raw $DKEY | gh secret set DEPLOY_SSH_KEY
+```
+```powershell
+gh secret set DEPLOY_HOST --body "<server ip>"
+```
+```powershell
+$hostKey = ssh -i $KEY $SERVER "cat /etc/ssh/ssh_host_ed25519_key.pub"; gh secret set DEPLOY_KNOWN_HOSTS --body "<server ip> $hostKey"
+```
+
+That one pins the server's identity so a deploy can't be redirected to another machine. Run it once, right after
+creating the server. The login user is
+`ubuntu`; for another one, set the secret `DEPLOY_USER`.
+
+Finally, switch deploys on. This one is a variable, because the job has to read it before it starts:
+
+```powershell
+gh variable set DEPLOY_ENABLED --body "true"
+```
+
+Then push a backend change to `main` (or **Actions → Backend → Run workflow**). When it's green, check on the server:
+
+```bash
+curl http://127.0.0.1:8000/health/ready
+```
+
+It should say `{"status":"ok","version":"<commit>"}`.
+
+## 7. DNS (Cloudflare)
+
+Add an **A** record: name `api.vaidya-sahayak`, the server's IP, proxy **off** (grey cloud, "DNS only"), so Caddy can get its own
+certificate. Delete any older record with that name first, and don't add an AAAA record. Wait until this shows the
+server's IP:
+
+```bash
+nslookup api.vaidya-sahayak.example.com 1.1.1.1
+```
+
+## 8. Caddy
+
+Only once step 7 shows the right IP: Caddy asks for the certificate as soon as it starts, and failed attempts are
+rate-limited. *PC:*
+
+```bash
+scp -i "$KEY" -r deploy/edge/docker-compose.yml deploy/edge/conf "${SERVER}:/opt/edge/"
+```
+
+*Server:* start it and watch for `certificate obtained successfully` (Ctrl+C stops watching, not Caddy).
+
+```bash
+cd /opt/edge && docker compose up -d && docker compose logs -f caddy
+```
+
+Then from anywhere:
+
+```bash
+curl https://api.vaidya-sahayak.example.com/health/ready
+```
+
+**Sign-in.** Everything except the homepage's contact form and the sign-in itself needs a login. Make your staff
+login from your PC, with `MONGODB_URI` in your `.env` pointing at Atlas; it prints a generated password once:
+
+```bash
+.venv/Scripts/python -m backend.create_staff <username>
+```
+
+Then sign in at `https://vaidya-sahayak.example.com/login` and set each patient's and family contact's login on the
+patient's page ("Sign-in logins"). Check that strangers get nothing (both should say 401, and `/docs` 404):
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.vaidya-sahayak.example.com/api/app/people
+```
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.vaidya-sahayak.example.com/api/contact
+```
+
+## 9. Website on Vercel
+
+1. <https://vercel.com> → sign in with GitHub → **Add New → Project** → import `vigsK/vaidya_sahayak`.
+2. **Root Directory: `web`** (framework is detected as Next.js).
+3. Environment variables (Production and Preview):
+   - `BACKEND_URL` = `https://api.vaidya-sahayak.example.com`
+   - `NEXT_PUBLIC_WS_ORIGIN` = `wss://api.vaidya-sahayak.example.com`
+
+   The build fails on purpose if either is missing (`web/next.config.ts`). Set them even if the API host
+   doesn't exist yet.
+4. Deploy.
+5. Domain: Vercel project → **Settings → Domains → Add** `vaidya-sahayak.example.com`. Vercel shows the DNS record it
+   wants; add it in Cloudflare DNS (usually `CNAME vaidya-sahayak → cname.vercel-dns.com`, or the project-specific value
+   Vercel shows) with the proxy **off** (grey cloud), so Vercel can issue the certificate.
+
+Until the API is live (steps 2-8 above) the site already works as a website: the homepage loads, but log in, the screens and the
+contact form can't reach the API (the form then shows the email address instead).
+
+Vercel redeploys on every push that changes `web/`, and builds a preview for pull requests.
+
+## 10. Phone apps
+
+The apps talk to the API host, never to the website. Patients and families sign in with the login staff set for them.
+
+**Android:** `vaidyasahayak.serverUrl` in `mobile/android/gradle.properties` sets the address; then build the APK
+([guide](../mobile/android/README.md)). Build updates on the same PC each time: a sideloaded update has to be signed with the
+same key as the installed app.
+
+**iPhone:** `defaultServer` in `mobile/ios/VaidyaSahayak/Sources/VaidyaSahayak/Store.swift` sets the address; then rebuild and reinstall
+([guide](../mobile/ios/README.md)).
+
+A phone where someone typed an address under **Me → Advanced** keeps it.
+
+---
+
+## Day to day
+
+- **Deploy:** push to `main`. Backend changes go to the server; `web/` changes go to Vercel.
+- **A deploy restarts the API, which drops any call in progress.** Reminders and dose timers come back
+  from the database. Avoid pushing backend changes while someone is on a call.
+- **Logs:** `ssh -i "$KEY" "$SERVER" "cd /opt/vaidya-sahayak && docker compose logs -f --tail 100 api"`
+- **Roll back:** re-run an older successful *Backend* run in the Actions tab (it redeploys that commit), or on
+  the server: `cd /opt/vaidya-sahayak && IMAGE_TAG=$(docker image ls ghcr.io/vigsk/vaidya-sahayak-api --format '{{.Tag}}' | tail -1) docker compose up -d`
+  (the server keeps the current image and the one before). Then run `docker tag` from that image to `:latest`, or the next plain
+  `docker compose up -d` brings the newer version back.
+- **What uses the memory:** `docker stats` on the server.
+- **Update Caddy:** `cd /opt/edge && docker compose pull && docker compose up -d` (all sites drop for a few seconds).
+- **Change a setting:** edit `/opt/vaidya-sahayak/.env` on the server, then `docker compose up -d` there.
+- **Limit or stop the public demo:** set the `DEMO_*` values ([development.md](development.md#settings)) the same way.
+  `DEMO_ENABLED=false` stops new demos.
+- **Dependencies:** the image installs `requirements.lock`, not `requirements.txt`. After changing
+  `requirements.txt`, regenerate the lock (command at the top of `requirements.lock`).
+
+## Adding another project to the server
+
+1. The project gets its own folder `/opt/<project>` (`sudo install -d -o ubuntu -g ubuntu /opt/<project>`) with its own
+   `docker-compose.yml` and `.env`. Its web-facing service joins the `edge` network under a unique alias, as in
+   [`docker-compose.yml`](../deploy/docker-compose.yml). It needs no published port; if its deploy wants one for a health check, use
+   a free one on `127.0.0.1` (Vaidya Sahayak has 8000). Its images must be built for `linux/arm64`.
+2. Add `/opt/edge/conf/sites/<project>.caddy`, like [`vaidya-sahayak.caddy`](../deploy/edge/conf/sites/vaidya-sahayak.caddy), and a DNS
+   record as in step 7.
+3. Check and load it. The other sites stay up:
+
+```bash
+cd /opt/edge && docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile && docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+```
+
+## Trying the image on your PC
+
+The same image, against your local MongoDB, before pushing (Docker Desktop running; Git Bash):
+
+```bash
+docker build -t vaidya-sahayak-api:local .
+```
+```bash
+docker run --rm --name vaidya-sahayak-local --env-file .env -e "MONGODB_URI=mongodb://host.docker.internal:27017/?directConnection=true" -e FIREBASE_CREDENTIALS=/run/secrets/firebase.json -v "C:/path/to/<firebase key>.json:/run/secrets/firebase.json:ro" -p 127.0.0.1:18000:8000 vaidya-sahayak-api:local
+```
+
+`directConnection=true` is needed because the local MongoDB is a replica set that calls itself `127.0.0.1`,
+which inside a container means the container itself. Atlas doesn't need it. To put the web app in front of
+it the way Vercel does: in `web/`, `BACKEND_URL=http://127.0.0.1:18000 NEXT_PUBLIC_WS_ORIGIN=ws://127.0.0.1:18000
+npx next build && npx next start -p 13000`. Afterwards delete `web/.next`: that build has the test address in
+it, and `npm run dev` would otherwise reuse it.

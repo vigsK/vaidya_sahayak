@@ -1,0 +1,62 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Secrets: settings, keys, certificates, signing keys
+.env*
+!.env.example
+server.env
+*.pem
+*.key
+*.p8
+*.p12
+*.jks
+*.keystore
+keystore.properties
+id_rsa*
+id_ed25519*
+*-deploy
+*-deploy.pub
+firebase.json
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json
+google-services.json
+GoogleService-Info.plist
+secrets/
+
+# Database dumps and backups
+dump/
+*.dump
+*backup*.json
+*.bson
+
+# Private working notes and tool settings (kept locally, not part of the product)
+/PLAN.md
+CLAUDE.md
+AGENTS.md
+SPEC.md
+.claude/
+/*.pdf
+
+# Root tooling (scripts/dev.mjs runner)
+node_modules/
+
+# Phone apps (mobile/): build output
+mobile/android/.gradle/
+mobile/android/**/build/
+mobile/android/local.properties
+mobile/android/.idea/
+*.apk
+mobile/ios/.build/
+mobile/ios/xtool/
+*.ipa
+
+# Local-only files (e.g. demo logins printed by backend/seed_demo.py)
+*.local.txt
+*.local.json
+.DS_Store
